@@ -4,7 +4,12 @@ An experimental Intel macOS driver and menu bar app for the Surface Pro 5's buil
 
 ## Compatibility and status
 
-Intended for an existing OpenCore installation, with an x86_64 deployment target of macOS 12. On a Surface Pro 5 i5 with 4 GB RAM, earlier builds joined WPA2 in Monterey Recovery and the desktop. Disabling transmit A-MSDU aggregation avoided a reproducible kernel panic in the tested browsing and speed-test workloads. Extended stability, sleep/wake, Ventura, switching networks and the latest GUI authorization flow have not been independently validated. The join flow supports WPA2 Personal and open networks; WPA3-only and enterprise authentication have not been implemented.
+Wi-Fi has been tested by the maintainer on a Surface Pro 5 (Core i5, 4 GB RAM) running **macOS Monterey and Ventura** with OpenCore.
+
+- **Monterey:** WPA2 connections worked in Recovery and on the desktop. After disabling transmit A-MSDU aggregation, browsing and a speed test completed without the earlier kernel panic.
+- **Ventura:** macOS update downloads and speed tests completed successfully. Some long downloads still failed. Whether the failures are specific to Safari is unknown.
+
+The Intel build targets macOS 12 and supports WPA2 Personal and open networks. Sleep/wake, network switching and the latest GUI authorization flow still need further testing. WPA3-only and enterprise authentication have not been implemented.
 
 ## Build
 
@@ -26,7 +31,7 @@ On a Mac with full Xcode, Git and Python 3, run `./build.sh`. The build fetches 
 | PlistPath | Contents/Info.plist |
 | Enabled | true (Boolean) |
 | MinKernel | 21.0.0 |
-| MaxKernel | 21.99.99 for Monterey; 22.99.99 to also test Ventura |
+| MaxKernel | 21.99.99 for Monterey; 22.99.99 to include Ventura |
 
 For a problem report, include the macOS version, PCI ID, last connection step and any symbolicated driver frames. Remove personal identifiers, credentials and network names. Wi-Fi setup requires no EFI serial numbers from this project.
 
@@ -54,6 +59,11 @@ Bluetooth pairing worked on a Surface Pro 5 running Monterey with the Marvell US
    ```
 
    The working Surface reported **State: On**, **Transport: USB**, and a populated Bluetooth address. The chipset appeared as `THIRD_PARTY_DONGLE`. Open **System Preferences → Bluetooth**, put a device in pairing mode, and connect. If the address is still `NULL` and transport is `UART`, verify the USB ID, kext load order, and which EFI you booted before changing the port map again.
+
+## Contributors
+
+- **varkadere** maintains the project and tested Wi-Fi on Surface Pro 5 hardware.
+- **OpenAI Codex** (AI coding assistant) contributed to the menu bar app, driver adaptations, build tooling and documentation.
 
 ## Upstream and licensing
 
