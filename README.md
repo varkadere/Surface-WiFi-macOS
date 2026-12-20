@@ -30,6 +30,31 @@ On a Mac with full Xcode, Git and Python 3, run `./build.sh`. The build fetches 
 
 For a problem report, include the macOS version, PCI ID, last connection step and any symbolicated driver frames. Remove personal identifiers, credentials and network names. Wi-Fi setup requires no EFI serial numbers from this project.
 
+## Built-in Bluetooth on Monterey
+
+Bluetooth pairing worked on a Surface Pro 5 running Monterey with the Marvell USB device `1286:204c` and BlueToolFixup 2.7.2. The Wi-Fi kext handles the PCIe side of the card. Bluetooth uses the internal USB connection and macOS Bluetooth settings.
+
+1. Check that the adapter is visible. Run:
+
+   ```bash
+   system_profiler SPUSBDataType | grep -i -B 4 -A 6 -E 'Marvell|0x204c|0x1286'
+   ```
+
+   Look for **Bluetooth and Wireless LAN Composite Device** with vendor `0x1286` and product `0x204c`. If it is missing, check your USB port map first. Include the port that actually hosts your radio and mark it internal (connector type 255). Port numbers can vary. If the device already appears, keep your current map.
+
+2. Back up your EFI and test on USB first. Download the RELEASE archive from [BrcmPatchRAM 2.7.2](https://github.com/acidanthera/BrcmPatchRAM/releases/tag/2.7.2). Copy **BlueToolFixup.kext** into `EFI/OC/Kexts/`. It requires [Lilu.kext](https://github.com/acidanthera/Lilu/releases). If your EFI already loads Lilu, reuse it. Otherwise install Lilu and enable it under **Kernel → Add** before BlueToolFixup.
+
+3. Add or update one **Kernel → Add** entry for BlueToolFixup. Set `BundlePath` to `BlueToolFixup.kext`, `ExecutablePath` to `Contents/MacOS/BlueToolFixup`, and `PlistPath` to `Contents/Info.plist`. Set `Enabled` to true, `Arch` to `x86_64`, `MinKernel` to `21.0.0`, and `MaxKernel` to `21.99.99` for Monterey. These settings describe the tested Monterey configuration. For a Ventura experiment, `22.99.99` allows loading there too.
+
+4. Reboot through the edited EFI. Check both the loaded kext and controller:
+
+   ```bash
+   kmutil showloaded | grep -i BlueToolFixup
+   system_profiler SPBluetoothDataType
+   ```
+
+   The working Surface reported **State: On**, **Transport: USB**, and a populated Bluetooth address. The chipset appeared as `THIRD_PARTY_DONGLE`. Open **System Preferences → Bluetooth**, put a device in pairing mode, and connect. If the address is still `NULL` and transport is `UART`, verify the USB ID, kext load order, and which EFI you booted before changing the port map again.
+
 ## Upstream and licensing
 
 The PCIe driver builds on [samjay22/MarvellW8897](https://github.com/samjay22/MarvellW8897) at commit `18c4ea50b2f759e08668e491bc1dc0b44eb89007`, its pinned NXP MLAN core and MacKernelSDK. The upstream scaffold and NXP code retain their respective licenses. The distribution includes the Marvell firmware notice; firmware use is limited to Marvell silicon. See licenses/ and the corresponding upstream sources for component terms.
