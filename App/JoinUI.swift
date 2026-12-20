@@ -31,6 +31,7 @@ struct JoinProgress: View {
 final class JoinUI: NSObject {
     private var window: NSWindow?
     private var busy = false
+    var isBusy: Bool { busy }
     private func alert(_ title: String, _ detail: String = "") -> NSAlert {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
@@ -91,7 +92,7 @@ final class JoinUI: NSObject {
         }
     }
 
-    private func connect(_ network: SavedNetwork, saveTo slot: ConnectionSlot?) {
+    func connect(_ network: SavedNetwork, saveTo slot: ConnectionSlot?, completion: ((Bool) -> Void)? = nil) {
         guard !showRunning(), let resources = Bundle.main.resourceURL else { return }
         busy = true
         let state = JoinState()
@@ -131,6 +132,7 @@ final class JoinUI: NSObject {
                 state.running = false
                 state.title = connected ? "Connected" : "Connection did not complete"
                 self.busy = false
+                completion?(!connected && rc == 0)
             }
         }
     }

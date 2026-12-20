@@ -10,6 +10,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let networks = NSMenu(title: "Nearby networks")
     private let nearby = NSMenuItem(title: "Nearby Networks", action: nil, keyEquivalent: "")
     private var slots: [NSMenuItem] = []
+    private let autoKey = "autoConnectSlotsOnLaunch"
     private var scanning = false
     private var resources: URL { Bundle.main.resourceURL! }
 
@@ -36,6 +37,45 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.target = self
         item.button?.action = #selector(togglePanel)
         panel.behavior = .transient
+        let setting = NSMenuItem(title: "Auto-connect saved slots on launch", action: #selector(toggleAuto(_:)), keyEquivalent: "")
+        setting.target = self
+        setting.state = UserDefaults.standard.bool(forKey: autoKey) ? .on : .off
+        menu.insertItem(setting, at: menu.numberOfItems - 1)
+        if setting.state == .on { autoStart(retries: 30) }
+    }
+
+    @objc private func toggleAuto(_ setting: NSMenuItem) {
+        let enabled = setting.state != .on
+        setting.state = enabled ? .on : .off
+        UserDefaults.standard.set(enabled, forKey: autoKey)
+    }
+
+    private func autoStart(retries: Int) {
+        guard UserDefaults.standard.bool(forKey: autoKey), !joinUI.isBusy else { return }
+        let helper = resources.appendingPathComponent("marvell_fwupload").path
+        if let status = output(helper, ["--connect-status"]), status.contains("associated=1") { return }
+        guard let ready = output(helper, ["--status"]), ready.contains("registered=1 initComplete=1 initStatus=0") else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.autoStart(retries: retries - 1) }
+            }
+            return
+        }
+        tryNextSlot(1)
+    }
+
+    private func tryNextSlot(_ number: Int) {
+        guard number <= 3, UserDefaults.standard.bool(forKey: autoKey), !joinUI.isBusy else { return }
+        do {
+            if let network = try ConnectionSlot(number: number).read() {
+                joinUI.connect(network, saveTo: nil) { retry in
+                    if retry { self.tryNextSlot(number + 1) }
+                }
+            } else {
+                tryNextSlot(number + 1)
+            }
+        } catch {
+            showError("Could not read connection slot \(number): \(error.localizedDescription)")
+        }
     }
 
     @objc private func togglePanel() {

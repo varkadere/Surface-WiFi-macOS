@@ -9,7 +9,11 @@ Wi-Fi has been tested by the maintainer on a Surface Pro 5 (Core i5, 4 GB RAM) r
 - **Monterey:** WPA2 connections worked in Recovery and on the desktop. After disabling transmit A-MSDU aggregation, browsing and a speed test completed without the earlier kernel panic.
 - **Ventura:** macOS update downloads and speed tests completed successfully. Some long downloads still failed. Whether the failures are specific to Safari is unknown.
 
-The Intel build targets macOS 12 and supports WPA2 Personal and open networks. Sleep/wake, network switching and the latest GUI authorization flow still need further testing. WPA3-only and enterprise authentication have not been implemented.
+The Intel build targets macOS 12 and supports WPA2 Personal and open networks. The maintainer also confirmed sleep and wake on the Surface Pro 5. Network switching and the latest GUI authorization flow still need further testing. WPA3-only and enterprise authentication have not been implemented.
+
+## Optional auto-connect
+
+In the Surface Wi-Fi panel, open **… → Auto-connect saved slots on launch**. The setting is off by default. On the next launch, the app checks for an existing connection, waits for the driver to be ready and tries saved slots in order: **1 → 2 → 3**. Empty slots are skipped. A successful join stops the sequence. Cancelling administrator approval also stops it. To change network priority, change which network is saved in each slot.
 
 ## Build
 
