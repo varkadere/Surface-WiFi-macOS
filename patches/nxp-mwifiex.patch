@@ -1,0 +1,14 @@
+--- a/mlan/mlan_11n.h
++++ b/mlan/mlan_11n.h
+@@ -307,6 +307,11 @@
+ static INLINE t_u8 wlan_is_amsdu_allowed(mlan_private *priv, raListTbl *ptr,
+ 					 int tid)
+ {
++#ifdef MARVELL_MACOS_NO_TX_AMSDU
++	/* Aggregation allocates a new buffer while the RA queue spinlock is held.
++	 * The macOS host allocator can sleep. Use the single-packet TX path. */
++	return MFALSE;
++#endif
+ #ifdef UAP_SUPPORT
+ 	sta_node *sta_ptr = MNULL;
+ #endif

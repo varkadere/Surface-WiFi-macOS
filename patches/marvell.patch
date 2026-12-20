@@ -1,0 +1,424 @@
+--- a/Contents/MacOS/MarvellW8897Controller.cpp
++++ b/Contents/MacOS/MarvellW8897Controller.cpp
+@@ -741,6 +741,15 @@
+     case 2: return kIOReturnNotReady;
+     default: return kIOReturnError;
+     }
++}
++
++bool MarvellW8897Controller::copyNames(void* out)
++{
++    if (!fFirmwareLock) return false;
++    IOLockLock(fFirmwareLock);
++    bool ok = fMlanContext && MarvellW8897MlanHost::copyNames(fMlanContext, out);
++    IOLockUnlock(fFirmwareLock);
++    return ok;
+ }
+ 
+ bool MarvellW8897Controller::getMlanScanStatus(uint64_t out[4])
+--- a/Contents/MacOS/MarvellW8897Controller.hpp
++++ b/Contents/MacOS/MarvellW8897Controller.hpp
+@@ -77,6 +77,7 @@
+     IOReturn startMlanFirmware();
+     bool getMlanCoreStatus(uint64_t out[6]);
+     IOReturn requestMlanScan(const uint8_t* ssid, uint32_t length);
++    bool copyNames(void*);
+     bool getMlanScanStatus(uint64_t out[4]);
+     IOReturn requestMlanConnect(const uint8_t* ssid, uint32_t ssidLength,
+                                 const uint8_t* passphrase, uint32_t passphraseLength);
+--- a/Contents/MacOS/MarvellW8897MlanHost.cpp
++++ b/Contents/MacOS/MarvellW8897MlanHost.cpp
+@@ -66,6 +66,7 @@
+     t_u32 scanResultPhase;
+     t_u32 scanStatus;
+     t_u32 scanCount;
++    unsigned char names[100][33];
+     IOLock* connectLock;
+     mlan_ioctl_req connectRequest;
+     mlan_ds_sec_cfg connectSecurity;
+@@ -75,6 +76,8 @@
+     t_u8 connectPassphrase[MLAN_MAX_PASSPHRASE_LENGTH];
+     t_u32 connectSsidLength;
+     t_u32 connectPassphraseLength;
++    mlan_ioctl_req stopRequest;
++    mlan_ds_bss stopBss;
+     t_u32 connectPhase;
+     t_u32 connectPending;
+     t_u32 connectRequestPhase;
+@@ -714,6 +717,29 @@
+     host->controller->mlanCoreReady(
+         host->mac, __atomic_load_n(&host->associated, __ATOMIC_ACQUIRE) != 0);
+ }
++// Snapshot length-prefixed SSIDs at completion, while the scan result is current.
++static void captureNames(Context* host)
++{
++    const auto& result = host->scanReadData.param.scan_resp;
++    host->scanCount = result.num_in_scan_table;
++    bzero(host->names, sizeof(host->names));
++    if (!result.pscan_table || host->scanCount > 200) return;
++    auto* entries = reinterpret_cast<const BSSDescriptor_t*>(result.pscan_table);
++    unsigned used = 0;
++    for (unsigned i = 0; i < host->scanCount && used < 100; ++i) {
++        const auto& ssid = entries[i].ssid;
++        if (!ssid.ssid_len || ssid.ssid_len > 32) continue;
++        unsigned j = 0;
++        for (; j < used; ++j)
++            if (host->names[j][0] == ssid.ssid_len &&
++                !memcmp(host->names[j]+1, ssid.ssid, ssid.ssid_len)) break;
++        if (j != used) continue;
++        host->names[used][0] = ssid.ssid_len;
++        bcopy(ssid.ssid, host->names[used]+1, ssid.ssid_len);
++        ++used;
++    }
++}
++
+ void scanReadCallFired(thread_call_param_t value, thread_call_param_t)
+ {
+     auto* host = static_cast<Context*>(value);
+@@ -743,13 +769,37 @@
+     IOLockLock(host->scanLock);
+     if (host->scanResultPhase == 1) {
+         if (status == MLAN_STATUS_SUCCESS)
+-            host->scanCount = host->scanReadData.param.scan_resp.num_in_scan_table;
++            captureNames(host);
+         else
+             host->scanStatus = static_cast<t_u32>(status);
+         host->scanResultPhase = 2;
+     }
+     IOLockUnlock(host->scanLock);
+     if (host->connectCall) thread_call_enter(host->connectCall);
++}
++
++// Keep the stop IOCTL in separate storage until its completion callback.
++constexpr t_u32 kStoppingOldNetwork = 13;
++constexpr t_u32 kWaitingForLinkDown = 14;
++
++void finishStop(Context* host, mlan_status status)
++{
++    IOLockLock(host->connectLock);
++    if (host->connectPhase == kStoppingOldNetwork) {
++        host->connectPending = 0;
++        if (status == MLAN_STATUS_SUCCESS) {
++            host->connectPhase = kWaitingForLinkDown;
++            uint64_t deadline = 0;
++            clock_interval_to_deadline(10000, kMillisecondScale, &deadline);
++            thread_call_enter_delayed(host->connectTimeoutCall, deadline);
++            thread_call_enter(host->connectCall);
++        } else {
++            host->connectPhase = 12;
++            host->connectStatus = status;
++            bzero(host->connectPassphrase, sizeof(host->connectPassphrase));
++        }
++    }
++    IOLockUnlock(host->connectLock);
+ }
+ 
+ // 1 scanning, 2 clear old IE, 3 auth, 4 cipher, 5 passphrase,
+@@ -762,6 +812,15 @@
+     bool timedOut = false;
+     bool retryOn2GHz = false;
+     IOLockLock(host->connectLock);
++    if (host->connectPhase == kWaitingForLinkDown) {
++        if (__atomic_load_n(&host->associated, __ATOMIC_ACQUIRE)) {
++            host->connectPhase = 12;
++            host->connectStatus = MLAN_STATUS_FAILURE;
++            bzero(host->connectPassphrase, sizeof(host->connectPassphrase));
++        } else {
++            thread_call_enter(host->connectCall);
++        }
++    }
+     if (host->connectPhase == 10 &&
+         __atomic_load_n(&host->associated, __ATOMIC_ACQUIRE) == 0) {
+         host->connectPending = 0;
+@@ -837,6 +896,27 @@
+     if (!host || isShuttingDown(host) || !host->adapter || !host->connectLock)
+         return;
+     IOLockLock(host->connectLock);
++    if (host->connectPhase == kWaitingForLinkDown) {
++        if (__atomic_load_n(&host->associated, __ATOMIC_ACQUIRE)) {
++            IOLockUnlock(host->connectLock);
++            return;
++        }
++        thread_call_cancel(host->connectTimeoutCall);
++        // Keep the connection reserved until the new scan is submitted.
++        unsigned char ssid[32];
++        const unsigned length = host->connectSsidLength;
++        bcopy(host->connectSsid, ssid, length);
++        IOLockUnlock(host->connectLock);
++        const unsigned result = requestScan(host, ssid, length);
++        IOLockLock(host->connectLock);
++        host->connectPhase = result == 0 ? 1 : 12;
++        if (result != 0) {
++            host->connectStatus = MLAN_STATUS_FAILURE;
++            bzero(host->connectPassphrase, sizeof(host->connectPassphrase));
++        }
++        IOLockUnlock(host->connectLock);
++        return;
++    }
+     if (host->connectPhase == 1) {
+         unsigned long long scan[4] = {};
+         if (!getScanStatus(host, scan) || scan[0] != 2 ||
+@@ -1056,6 +1136,7 @@
+         if (host->connectLock) {
+             bool retryOn2GHz = false;
+             IOLockLock(host->connectLock);
++            if (host->connectPhase == kWaitingForLinkDown) thread_call_enter(host->connectCall);
+             if (host->connectPhase >= 9 && host->connectPhase <= 11) {
+                 host->connectPending = 0;
+                 if (host->connectPhase == 10 &&
+@@ -1089,6 +1170,10 @@
+ {
+     auto* host = static_cast<Context*>(value);
+     if (!host || !request || !host->scanLock) return MLAN_STATUS_FAILURE;
++    if (request == &host->stopRequest) {
++        finishStop(host, status);
++        return MLAN_STATUS_SUCCESS;
++    }
+     if (request == &host->infoRequest) {
+         IOLockLock(host->infoLock);
+         if (host->infoPhase == 1)
+@@ -1110,7 +1195,7 @@
+         readResults = status == MLAN_STATUS_SUCCESS;
+     } else if (request == &host->scanReadRequest && host->scanResultPhase == 1) {
+         if (status == MLAN_STATUS_SUCCESS)
+-            host->scanCount = host->scanReadData.param.scan_resp.num_in_scan_table;
++            captureNames(host);
+         else
+             host->scanStatus = static_cast<t_u32>(status);
+         host->scanResultPhase = 2;
+@@ -1503,6 +1588,15 @@
+     return status == MLAN_STATUS_SUCCESS ? 0 : 3;
+ }
+ 
++bool copyNames(Context* host, void* out)
++{
++    IOLockLock(host->scanLock);
++    bool ready = host->scanResultPhase == 2 && host->scanStatus == MLAN_STATUS_SUCCESS;
++    if (ready) bcopy(host->names, out, sizeof(host->names));
++    IOLockUnlock(host->scanLock);
++    return ready;
++}
++
+ bool getScanStatus(Context* host, unsigned long long out[4])
+ {
+     if (!host || !host->scanLock || !out) return false;
+@@ -1530,7 +1624,7 @@
+ 
+     IOLockLock(host->connectLock);
+     if ((host->connectPhase >= 1 && host->connectPhase <= 10) ||
+-        __atomic_load_n(&host->associated, __ATOMIC_ACQUIRE) != 0) {
++        host->connectPhase == kStoppingOldNetwork || host->connectPhase == kWaitingForLinkDown) {
+         IOLockUnlock(host->connectLock);
+         return 1;
+     }
+@@ -1546,6 +1640,23 @@
+     host->connectPending = 0;
+     host->connectPrefer5Attempted = false;
+     host->connectPrefer5Disabled = false;
++    if (__atomic_load_n(&host->associated, __ATOMIC_ACQUIRE)) {
++        host->connectPhase = kStoppingOldNetwork;
++        host->connectPending = 1;
++        bzero(&host->stopRequest, sizeof(host->stopRequest));
++        bzero(&host->stopBss, sizeof(host->stopBss));
++        host->stopBss.sub_command = MLAN_OID_BSS_STOP;
++        host->stopBss.param.deauth_param.reason_code = 3; // Station leaving.
++        host->stopRequest.req_id = MLAN_IOCTL_BSS;
++        host->stopRequest.action = MLAN_ACT_SET;
++        host->stopRequest.pbuf = reinterpret_cast<t_u8*>(&host->stopBss);
++        host->stopRequest.buf_len = sizeof(host->stopBss);
++        IOLockUnlock(host->connectLock);
++        const auto status = mlan_ioctl(host->adapter, &host->stopRequest);
++        if (status == MLAN_STATUS_PENDING) thread_call_enter(host->mainCall);
++        else finishStop(host, status);
++        return status == MLAN_STATUS_FAILURE ? 3 : 0;
++    }
+     IOLockUnlock(host->connectLock);
+ 
+     const unsigned scan = requestScan(host, ssid, ssidLength);
+@@ -1567,7 +1678,7 @@
+     out[0] = host->connectPhase;
+     out[1] = host->connectStatus;
+     out[2] = host->connectPending;
+-    out[3] = __atomic_load_n(&host->associated, __ATOMIC_ACQUIRE);
++    out[3] = host->connectPhase == 11 && __atomic_load_n(&host->associated, __ATOMIC_ACQUIRE);
+     IOLockUnlock(host->connectLock);
+     return true;
+ }
+--- a/Contents/MacOS/MarvellW8897MlanHost.hpp
++++ b/Contents/MacOS/MarvellW8897MlanHost.hpp
+@@ -23,6 +23,7 @@
+ // A scan is asynchronous; getScanStatus reports phase, MLAN completion, and
+ // the number of BSS entries obtained from a separate persistent GET request.
+ unsigned requestScan(Context* context, const unsigned char* ssid, unsigned length);
++bool copyNames(Context*, void*);
+ bool getScanStatus(Context* context, unsigned long long out[4]);
+ // Manual open or WPA2-PSK/CCMP association, using the 8897 embedded supplicant.
+ // Passphrase length is 0 for open or 8-63 bytes for WPA2-PSK.
+--- a/Contents/MacOS/MarvellW8897UserClient.cpp
++++ b/Contents/MacOS/MarvellW8897UserClient.cpp
+@@ -131,8 +131,17 @@
+         0,
+         4,
+         0
+-    }
++    },
++    { (IOExternalMethodAction)&MarvellW8897UserClient::sNames, 0, 0, 0, 3300 }
+ };
++
++IOReturn MarvellW8897UserClient::sNames(MarvellW8897UserClient* target, void*, IOExternalMethodArguments* args)
++{
++    if (clientHasPrivilege(target->fTask, kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
++        return kIOReturnNotPrivileged;
++    if (!args->structureOutput || args->structureOutputSize != 3300) return kIOReturnBadArgument;
++    return target->fOwner->copyNames(args->structureOutput) ? kIOReturnSuccess : kIOReturnNotReady;
++}
+ 
+ bool MarvellW8897UserClient::initWithTask(task_t owningTask,
+                                           void* securityID,
+--- a/Contents/MacOS/MarvellW8897UserClient.hpp
++++ b/Contents/MacOS/MarvellW8897UserClient.hpp
+@@ -30,6 +30,7 @@
+     kMarvellMethodGetMlanScanStatus = 14,
+     kMarvellMethodRequestMlanConnect = 15,
+     kMarvellMethodGetMlanConnectStatus = 16,
++    kMarvellMethodGetNames = 17,
+     kMarvellMethodCount
+ };
+ 
+@@ -95,6 +96,7 @@
+     static IOReturn sGetMlanCoreStatus(MarvellW8897UserClient* target,
+                                        void* ref,
+                                        IOExternalMethodArguments* args);
++    static IOReturn sNames(MarvellW8897UserClient*, void*, IOExternalMethodArguments*);
+     static IOReturn sRequestMlanScan(MarvellW8897UserClient* target,
+                                      void* ref,
+                                      IOExternalMethodArguments* args);
+--- a/local-test/marvell_fwupload.cpp
++++ b/local-test/marvell_fwupload.cpp
+@@ -4,6 +4,10 @@
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <IOKit/IOKitLib.h>
+ #include <fstream>
++#include <thread>
++#include <mutex>
++#include <condition_variable>
++#include <chrono>
+ #include <iostream>
+ #include <vector>
+ #include <cstring>
+@@ -101,7 +105,7 @@
+     while (!found && (child = IOIteratorNext(children)) != IO_OBJECT_NULL) {
+         if (IOObjectConformsTo(child, "IONetworkInterface")) {
+             CFTypeRef property = IORegistryEntryCreateCFProperty(
+-                child, CFSTR("IOBSDName"), kCFAllocatorDefault, 0);
++                child, CFSTR("BSD Name"), kCFAllocatorDefault, 0);
+             if (property) {
+                 if (CFGetTypeID(property) == CFStringGetTypeID()) {
+                     char device[32] = {};
+@@ -125,6 +129,7 @@
+ 
+ int main(int argc, char** argv)
+ {
++    const bool nearby = argc == 2 && std::strcmp(argv[1], "--nearby") == 0;
+     const bool statusOnly = argc == 2 && std::strcmp(argv[1], "--status") == 0;
+     const bool scanStatusOnly = argc == 2 && std::strcmp(argv[1], "--scan-status") == 0;
+     const bool scanOnly = (argc == 2 || argc == 3) &&
+@@ -138,7 +143,7 @@
+     const bool registerCore = startCore ||
+         (argc == 3 && std::strcmp(argv[1], "--register-core") == 0);
+     const bool uploadOnly = argc == 2 && argv[1][0] != '-';
+-    if (!statusOnly && !scanStatusOnly && !scanOnly && !connectStatusOnly &&
++    if (!nearby && !statusOnly && !scanStatusOnly && !scanOnly && !connectStatusOnly &&
+         !interfaceOnly &&
+         !connectOnly && !uploadOnly && !registerCore) {
+         std::cerr << "usage: sudo marvell_fwupload [--register-core|--start-core] /path/to/pcie8897_uapsta.bin\n"
+@@ -153,7 +158,7 @@
+     }
+ 
+     std::vector<uint8_t> image;
+-    if (!statusOnly && !scanStatusOnly && !scanOnly &&
++    if (!nearby && !statusOnly && !scanStatusOnly && !scanOnly &&
+         !connectStatusOnly && !interfaceOnly && !connectOnly &&
+         !readFirmware(argv[registerCore ? 2 : 1], image)) {
+         std::cerr << "firmware file is missing or does not match the verified Surface image\n";
+@@ -184,6 +189,36 @@
+     IOObjectRelease(service);
+     if (kr != KERN_SUCCESS) {
+         std::cerr << "cannot open MarvellW8897Controller: " << kr << "\n";
++        return 1;
++    }
++
++    if (nearby) {
++        ScanInput scan {};
++        kr = IOConnectCallStructMethod(connection, kScanSelector, &scan, sizeof(scan), nullptr, nullptr);
++        if (kr != KERN_SUCCESS) {
++            std::cerr << "Scan could not start. Wait for any connection attempt to finish and try again.\n";
++            return 1;
++        }
++        unsigned char rows[100][33] = {};
++        for (int attempt = 0; attempt < 60; ++attempt) {
++            size_t size = sizeof(rows);
++            kr = IOConnectCallStructMethod(connection, 17, nullptr, 0, rows, &size);
++            if (kr == kIOReturnSuccess && size == sizeof(rows)) {
++                const char digits[] = "0123456789abcdef";
++                for (auto& row : rows) {
++                    if (!row[0] || row[0] > 32) continue;
++                    for (int i = 1; i <= row[0]; ++i) std::cout << digits[row[i] >> 4] << digits[row[i] & 15];
++                    std::cout << "\n";
++                }
++                return 0;
++            }
++            if (kr != kIOReturnNotReady) {
++                std::cerr << "Network listing unavailable. Boot with the scan-enabled Marvell kext.\n";
++                return 1;
++            }
++            usleep(500000);
++        }
++        std::cerr << "The scan did not finish in 30 seconds.\n";
+         return 1;
+     }
+ 
+@@ -265,9 +300,27 @@
+             std::memcpy(input.passphrase, passphrase.data(), passphrase.size());
+             secureZero(passphrase.data(), passphrase.size());
+         }
++        std::cerr << "Credentials read. Sending the join request to the Marvell driver.\n";
++        std::mutex lock;
++        std::condition_variable wake;
++        bool returned = false;
++        std::thread monitor([&] {
++            std::unique_lock<std::mutex> guard(lock);
++            unsigned seconds = 0;
++            while (!wake.wait_for(guard, std::chrono::seconds(5), [&] { return returned; })) {
++                seconds += 5;
++                std::cerr << "Waiting " << seconds << "s for the driver to return from the join request.\n";
++            }
++        });
+         kr = IOConnectCallMethod(connection, kConnectSelector,
+                                  nullptr, 0, &input, sizeof(input),
+                                  nullptr, nullptr, nullptr, nullptr);
++        {
++            std::lock_guard<std::mutex> guard(lock);
++            returned = true;
++        }
++        wake.notify_one();
++        monitor.join();
+         secureZero(&input, sizeof(input));
+         IOServiceClose(connection);
+         if (kr != KERN_SUCCESS) {
+--- a/scripts/build_mlan_core.sh
++++ b/scripts/build_mlan_core.sh
+@@ -29,11 +29,11 @@
+ for name in "${sources[@]}"; do
+   object="$output_root/mlan_${name}.o"
+   "$compiler" \
+-    -target x86_64-apple-macos15.4 \
++    -target x86_64-apple-macos12.0 \
+     -isysroot "$sdk" \
+     -std=gnu99 -fgnu89-inline -O2 -fno-builtin -fno-stack-protector -fno-common \
+     -Wno-pointer-sign -Wno-address-of-packed-member \
+-    -DKERNEL -DMLAN_64BIT -DPCIE -DPCIE8897 -DSTA_SUPPORT -DUAP_SUPPORT \
++    -DKERNEL -DMARVELL_MACOS_NO_TX_AMSDU -DMLAN_64BIT -DPCIE -DPCIE8897 -DSTA_SUPPORT -DUAP_SUPPORT \
+     -DDEBUG_LEVEL1 '-Dfallthrough=__attribute__((fallthrough))' \
+     -I "$source_root" \
+     -c "$source_root/mlan_${name}.c" -o "$object"
