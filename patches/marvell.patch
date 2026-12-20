@@ -1,11 +1,9 @@
 --- a/Contents/MacOS/MarvellW8897Controller.cpp
 +++ b/Contents/MacOS/MarvellW8897Controller.cpp
-@@ -741,6 +741,15 @@
-     case 2: return kIOReturnNotReady;
-     default: return kIOReturnError;
+@@ -743,6 +743,15 @@
      }
-+}
-+
+ }
+ 
 +bool MarvellW8897Controller::copyNames(void* out)
 +{
 +    if (!fFirmwareLock) return false;
@@ -13,9 +11,20 @@
 +    bool ok = fMlanContext && MarvellW8897MlanHost::copyNames(fMlanContext, out);
 +    IOLockUnlock(fFirmwareLock);
 +    return ok;
- }
- 
++}
++
  bool MarvellW8897Controller::getMlanScanStatus(uint64_t out[4])
+ {
+     if (!out || !fFirmwareLock) return false;
+@@ -763,7 +772,7 @@
+     const uint8_t* ssid, uint32_t ssidLength,
+     const uint8_t* passphrase, uint32_t passphraseLength)
+ {
+-    if (!ssid || ssidLength == 0 || ssidLength > 32 ||
++    if (!ssid || (!ssidLength && passphraseLength) || ssidLength > 32 ||
+         (passphraseLength != 0 &&
+          (passphraseLength < 8 || passphraseLength > 63 || !passphrase)))
+         return kIOReturnBadArgument;
 --- a/Contents/MacOS/MarvellW8897Controller.hpp
 +++ b/Contents/MacOS/MarvellW8897Controller.hpp
 @@ -77,6 +77,7 @@
@@ -130,7 +139,7 @@
      if (host->connectPhase == 10 &&
          __atomic_load_n(&host->associated, __ATOMIC_ACQUIRE) == 0) {
          host->connectPending = 0;
-@@ -837,6 +896,27 @@
+@@ -837,6 +896,33 @@
      if (!host || isShuttingDown(host) || !host->adapter || !host->connectLock)
          return;
      IOLockLock(host->connectLock);
@@ -140,6 +149,12 @@
 +            return;
 +        }
 +        thread_call_cancel(host->connectTimeoutCall);
++        if (!host->connectSsidLength) {
++            host->connectPhase = 0;
++            host->connectStatus = MLAN_STATUS_SUCCESS;
++            IOLockUnlock(host->connectLock);
++            return;
++        }
 +        // Keep the connection reserved until the new scan is submitted.
 +        unsigned char ssid[32];
 +        const unsigned length = host->connectSsidLength;
@@ -158,7 +173,7 @@
      if (host->connectPhase == 1) {
          unsigned long long scan[4] = {};
          if (!getScanStatus(host, scan) || scan[0] != 2 ||
-@@ -1056,6 +1136,7 @@
+@@ -1056,6 +1142,7 @@
          if (host->connectLock) {
              bool retryOn2GHz = false;
              IOLockLock(host->connectLock);
@@ -166,7 +181,7 @@
              if (host->connectPhase >= 9 && host->connectPhase <= 11) {
                  host->connectPending = 0;
                  if (host->connectPhase == 10 &&
-@@ -1089,6 +1170,10 @@
+@@ -1089,6 +1176,10 @@
  {
      auto* host = static_cast<Context*>(value);
      if (!host || !request || !host->scanLock) return MLAN_STATUS_FAILURE;
@@ -177,7 +192,7 @@
      if (request == &host->infoRequest) {
          IOLockLock(host->infoLock);
          if (host->infoPhase == 1)
-@@ -1110,7 +1195,7 @@
+@@ -1110,7 +1201,7 @@
          readResults = status == MLAN_STATUS_SUCCESS;
      } else if (request == &host->scanReadRequest && host->scanResultPhase == 1) {
          if (status == MLAN_STATUS_SUCCESS)
@@ -186,7 +201,7 @@
          else
              host->scanStatus = static_cast<t_u32>(status);
          host->scanResultPhase = 2;
-@@ -1503,6 +1588,15 @@
+@@ -1503,6 +1594,15 @@
      return status == MLAN_STATUS_SUCCESS ? 0 : 3;
  }
  
@@ -202,7 +217,16 @@
  bool getScanStatus(Context* host, unsigned long long out[4])
  {
      if (!host || !host->scanLock || !out) return false;
-@@ -1530,7 +1624,7 @@
+@@ -1519,7 +1619,7 @@
+                         const unsigned char* passphrase, unsigned passphraseLength)
+ {
+     if (!host || !host->adapter || !host->connectLock || !ssid ||
+-        ssidLength == 0 || ssidLength > MLAN_MAX_SSID_LENGTH ||
++        (!ssidLength && passphraseLength) || ssidLength > MLAN_MAX_SSID_LENGTH ||
+         (passphraseLength != 0 &&
+          (passphraseLength < MLAN_MIN_PASSPHRASE_LENGTH ||
+           passphraseLength > MLAN_MAX_PASSPHRASE_LENGTH || !passphrase)) ||
+@@ -1530,7 +1630,7 @@
  
      IOLockLock(host->connectLock);
      if ((host->connectPhase >= 1 && host->connectPhase <= 10) ||
@@ -211,7 +235,7 @@
          IOLockUnlock(host->connectLock);
          return 1;
      }
-@@ -1546,6 +1640,23 @@
+@@ -1546,6 +1646,29 @@
      host->connectPending = 0;
      host->connectPrefer5Attempted = false;
      host->connectPrefer5Disabled = false;
@@ -232,10 +256,16 @@
 +        else finishStop(host, status);
 +        return status == MLAN_STATUS_FAILURE ? 3 : 0;
 +    }
++    if (!ssidLength) {
++        host->connectPhase = 0;
++        host->connectStatus = MLAN_STATUS_SUCCESS;
++        IOLockUnlock(host->connectLock);
++        return 0;
++    }
      IOLockUnlock(host->connectLock);
  
      const unsigned scan = requestScan(host, ssid, ssidLength);
-@@ -1567,7 +1678,7 @@
+@@ -1567,7 +1690,7 @@
      out[0] = host->connectPhase;
      out[1] = host->connectStatus;
      out[2] = host->connectPending;
@@ -275,6 +305,15 @@
  
  bool MarvellW8897UserClient::initWithTask(task_t owningTask,
                                            void* securityID,
+@@ -413,7 +422,7 @@
+     uint32_t passphraseLength = 0;
+     bcopy(input, &ssidLength, sizeof(ssidLength));
+     bcopy(input + 4, &passphraseLength, sizeof(passphraseLength));
+-    if (ssidLength == 0 || ssidLength > 32 ||
++    if ((!ssidLength && passphraseLength) || ssidLength > 32 ||
+         (passphraseLength != 0 && (passphraseLength < 8 || passphraseLength > 63)))
+         return kIOReturnBadArgument;
+     return target->fOwner->requestMlanConnect(
 --- a/Contents/MacOS/MarvellW8897UserClient.hpp
 +++ b/Contents/MacOS/MarvellW8897UserClient.hpp
 @@ -30,6 +30,7 @@
@@ -323,7 +362,14 @@
      const bool statusOnly = argc == 2 && std::strcmp(argv[1], "--status") == 0;
      const bool scanStatusOnly = argc == 2 && std::strcmp(argv[1], "--scan-status") == 0;
      const bool scanOnly = (argc == 2 || argc == 3) &&
-@@ -138,7 +143,7 @@
+@@ -133,12 +138,13 @@
+     const bool interfaceOnly = argc == 2 && std::strcmp(argv[1], "--interface") == 0;
+     const bool connectWpa2 = argc == 3 && std::strcmp(argv[1], "--connect") == 0;
+     const bool connectOpen = argc == 3 && std::strcmp(argv[1], "--connect-open") == 0;
+-    const bool connectOnly = connectWpa2 || connectOpen;
++    const bool disconnect = argc == 2 && std::strcmp(argv[1], "--disconnect") == 0;
++    const bool connectOnly = connectWpa2 || connectOpen || disconnect;
+     const bool startCore = argc == 3 && std::strcmp(argv[1], "--start-core") == 0;
      const bool registerCore = startCore ||
          (argc == 3 && std::strcmp(argv[1], "--register-core") == 0);
      const bool uploadOnly = argc == 2 && argv[1][0] != '-';
@@ -332,7 +378,7 @@
          !interfaceOnly &&
          !connectOnly && !uploadOnly && !registerCore) {
          std::cerr << "usage: sudo marvell_fwupload [--register-core|--start-core] /path/to/pcie8897_uapsta.bin\n"
-@@ -153,7 +158,7 @@
+@@ -153,7 +159,7 @@
      }
  
      std::vector<uint8_t> image;
@@ -341,13 +387,10 @@
          !connectStatusOnly && !interfaceOnly && !connectOnly &&
          !readFirmware(argv[registerCore ? 2 : 1], image)) {
          std::cerr << "firmware file is missing or does not match the verified Surface image\n";
-@@ -184,6 +189,36 @@
-     IOObjectRelease(service);
-     if (kr != KERN_SUCCESS) {
-         std::cerr << "cannot open MarvellW8897Controller: " << kr << "\n";
-+        return 1;
-+    }
-+
+@@ -187,6 +193,36 @@
+         return 1;
+     }
+ 
 +    if (nearby) {
 +        ScanInput scan {};
 +        kr = IOConnectCallStructMethod(connection, kScanSelector, &scan, sizeof(scan), nullptr, nullptr);
@@ -375,10 +418,38 @@
 +            usleep(500000);
 +        }
 +        std::cerr << "The scan did not finish in 30 seconds.\n";
-         return 1;
++        return 1;
++    }
++
+     if (statusOnly) {
+         uint64_t coreStatus[6] = {};
+         uint32_t count = 6;
+@@ -243,6 +279,24 @@
+         return 0;
      }
  
-@@ -265,9 +300,27 @@
++    if (disconnect) {
++        ConnectInput stop {};
++        kr = IOConnectCallStructMethod(connection, kConnectSelector, &stop, sizeof(stop), nullptr, nullptr);
++        if (kr != KERN_SUCCESS) {
++            std::cerr << "Disconnect was refused. Check that the updated kext is loaded and no join is in progress.\n";
++            return 1;
++        }
++        for (int attempt = 0; attempt < 30; ++attempt) {
++            uint64_t state[4] = {};
++            uint32_t count = 4;
++            kr = IOConnectCallScalarMethod(connection, kConnectStatusSelector, nullptr, 0, state, &count);
++            if (kr != KERN_SUCCESS || count != 4 || state[0] == 12) break;
++            if (state[0] == 0 && !state[3]) return 0;
++            usleep(500000);
++        }
++        std::cerr << "The driver did not confirm disconnection.\n";
++        return 1;
++    }
+     if (connectOnly) {
+         ConnectInput input {};
+         const size_t ssidLength = std::strlen(argv[2]);
+@@ -265,9 +319,27 @@
              std::memcpy(input.passphrase, passphrase.data(), passphrase.size());
              secureZero(passphrase.data(), passphrase.size());
          }

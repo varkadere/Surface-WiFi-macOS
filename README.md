@@ -11,6 +11,8 @@ Wi-Fi has been tested by the maintainer on a Surface Pro 5 (Core i5, 4 GB RAM) r
 
 The Intel build targets macOS 12 and supports WPA2 Personal and open networks. The maintainer also confirmed sleep and wake on the Surface Pro 5. Network switching and the latest GUI authorization flow still need further testing. WPA3-only and enterprise authentication have not been implemented.
 
+Choose **… → Disconnect** to leave the current network and keep all three saved slots. This action requires the driver shipped with version 1.8.0 or later.
+
 ## Optional auto-connect
 
 In the Surface Wi-Fi panel, open **… → Auto-connect saved slots on launch**. The setting is off by default. On the next launch, the app checks for an existing connection, waits for the driver to be ready and tries saved slots in order: **1 → 2 → 3**. Empty slots are skipped. A successful join stops the sequence. Cancelling administrator approval also stops it. To change network priority, change which network is saved in each slot.

@@ -17,6 +17,7 @@ out="$stage/package"
 app="$out/Surface Wi-Fi.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res"
+cp "$root/App/Surface.icns" "$res/"
 cp "$root/App/Info.plist" "$app/Contents/"
 cp "$root/App/marvell_recovery_connect.sh" "$res/"
 target=x86_64-apple-macos12.0

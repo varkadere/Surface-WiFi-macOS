@@ -11,6 +11,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let nearby = NSMenuItem(title: "Nearby Networks", action: nil, keyEquivalent: "")
     private var slots: [NSMenuItem] = []
     private let autoKey = "autoConnectSlotsOnLaunch"
+    private var disconnecting = false
+    private var manualDisconnect = false
     private var scanning = false
     private var resources: URL { Bundle.main.resourceURL! }
 
@@ -30,7 +32,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nearby.submenu = networks
         populateNetworks([], message: "Scan for network names")
         menu.addItem(.separator())
-        for (title, action) in [("Join WPA2 Network…", #selector(joinSecure)), ("Join Open Network…", #selector(joinOpen)), ("Quit Surface Wi-Fi", #selector(quit))] {
+        for (title, action) in [("Join WPA2 Network…", #selector(joinSecure)), ("Join Open Network…", #selector(joinOpen)), ("Disconnect", #selector(disconnect)), ("Quit Surface Wi-Fi", #selector(quit))] {
             let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             entry.target = self
         }
@@ -51,7 +53,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func autoStart(retries: Int) {
-        guard UserDefaults.standard.bool(forKey: autoKey), !joinUI.isBusy else { return }
+        guard !manualDisconnect, UserDefaults.standard.bool(forKey: autoKey), !joinUI.isBusy else { return }
         let helper = resources.appendingPathComponent("marvell_fwupload").path
         if let status = output(helper, ["--connect-status"]), status.contains("associated=1") { return }
         guard let ready = output(helper, ["--status"]), ready.contains("registered=1 initComplete=1 initStatus=0") else {
@@ -64,7 +66,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func tryNextSlot(_ number: Int) {
-        guard number <= 3, UserDefaults.standard.bool(forKey: autoKey), !joinUI.isBusy else { return }
+        guard !manualDisconnect, number <= 3, UserDefaults.standard.bool(forKey: autoKey), !joinUI.isBusy else { return }
         do {
             if let network = try ConnectionSlot(number: number).read() {
                 joinUI.connect(network, saveTo: nil) { retry in
@@ -118,9 +120,13 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if disconnecting { state.title = "Disconnecting…"; return }
+        let statusTool = resources.appendingPathComponent("marvell_fwupload").path
+        let disconnected = output(statusTool, ["--connect-status"])?.contains("associated=0") == true
         for entry in slots {
             entry.title = "Connection \(entry.tag) · \(ConnectionSlot(number: entry.tag).title())"
         }
+        if disconnected { state.title = "Wi-Fi disconnected"; return }
         guard let iface = output(resources.appendingPathComponent("marvell_fwupload").path, ["--interface"]),
               iface.range(of: "^en[0-9]+$", options: .regularExpression) != nil else {
             let helper = resources.appendingPathComponent("marvell_fwupload").path
@@ -204,6 +210,39 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.scanning = false
                 self.nearby.title = sorted.isEmpty ? "Nearby Networks" : "Nearby Networks (\(sorted.count))"
                 self.populateNetworks(sorted, message: result)
+            }
+        }
+    }
+
+    @objc private func disconnect() {
+        guard !joinUI.isBusy, !disconnecting else { return }
+        manualDisconnect = true
+        disconnecting = true
+        let path = resources.appendingPathComponent("marvell_fwupload").path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let task = Process(), pipe = Pipe()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            task.arguments = ["-e", "on run argv", "-e",
+                "do shell script (quoted form of (item 1 of argv) & \" --disconnect\") with administrator privileges",
+                "-e", "end run", path]
+            task.standardOutput = pipe
+            task.standardError = pipe
+            var errorText: String?
+            do {
+                try task.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+                if task.terminationStatus != 0 { errorText = String(decoding: data, as: UTF8.self) }
+            } catch { errorText = error.localizedDescription }
+            let message = errorText
+            DispatchQueue.main.async {
+                self.disconnecting = false
+                if let message = message, !message.contains("(-128)") {
+                    let alert = NSAlert()
+                    alert.messageText = "Could not disconnect"
+                    alert.informativeText = message
+                    alert.runModal()
+                }
             }
         }
     }
