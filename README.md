@@ -13,6 +13,10 @@ The Intel build targets macOS 12 and supports WPA2 Personal and open networks. T
 
 Choose **… → Disconnect** to leave the current network and keep all three saved slots. This action requires the driver shipped with version 1.8.0 or later.
 
+### Version 2.0 — experimental packet-handling update
+
+The 2.0 Intel driver separates transmit and receive locking so traffic in one direction does not cause the other direction to drop packets solely because a shared lock is busy. Shutdown waits for both paths. The earlier TX A-MSDU aggregation workaround remains enabled. This addresses a suspected cause of stalled large downloads. The concurrency simulation passed 100 runs; hardware validation of this particular driver build and sustained downloads is still pending. The 2.0 package contains the driver and its license notices; the existing menu bar app remains compatible with its existing interface.
+
 ## Optional auto-connect
 
 In the Surface Wi-Fi panel, open **… → Auto-connect saved slots on launch**. The setting is off by default. On the next launch, the app checks for an existing connection, waits for the driver to be ready and tries saved slots in order: **1 → 2 → 3**. Empty slots are skipped. A successful join stops the sequence. Cancelling administrator approval also stops it. To change network priority, change which network is saved in each slot.
