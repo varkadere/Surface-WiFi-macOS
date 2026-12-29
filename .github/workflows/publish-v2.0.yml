@@ -1,0 +1,33 @@
+name: Publish Surface Wi-Fi 2.0
+
+on:
+  push:
+    branches:
+      - release/v2.0
+    paths:
+      - .github/workflows/publish-v2.0.yml
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the reviewed release archive
+        run: |
+          echo '634bf22b5ca361d24855e314d9ff3c25abbfa32fd18f8b22780bc1aa69a29cf5  release/Surface-WiFi-packet-fix.zip' | sha256sum --check
+          unzip -tq release/Surface-WiFi-packet-fix.zip
+      - name: Publish the experimental release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v2.0 release/Surface-WiFi-packet-fix.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --target a8017c2ac2dc88fe3b6b0b6798676a28fdf5ff3c \
+            --title "Surface Wi-Fi 2.0" \
+            --prerelease \
+            --notes-file release/notes.md
